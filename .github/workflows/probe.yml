@@ -5,6 +5,9 @@ name: Probe 科研通 求助
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feat/paper-fetch
 
 permissions:
   contents: read
