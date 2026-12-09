@@ -294,60 +294,85 @@ def my_requests(session, home_body: str) -> list[str]:
     return out
 
 
+def download_file(session, fid, dest: Path):
+    """科研通两段式下载：进度页取 config → 申请令牌 → 拉文件。"""
+    page = session.request(BASE + f"/assist/download?id={fid}")
+    if page.body.encode("utf-8", "replace")[:5] == b"%PDF-":
+        dest.write_bytes(page.body.encode("utf-8", "replace"))
+        return True, "direct"
+    m = re.search(r"const config\s*=\s*(\{.*?\});", page.body, re.S)
+    if not m:
+        return False, "no_config"
+    try:
+        cfg = json.loads(m.group(1))
+    except Exception:
+        return False, "bad_config"
+    token = csrf_token(page.body)
+    data = {
+        "type": "assistFile",
+        "id": cfg.get("hashid", fid),
+        "channel": "normal",
+        "highspeed": "0",
+        "fallback": "0",
+        "file_server": str(cfg.get("defaultServerId") or "2"),
+        "remove_sensitive": "1",
+    }
+    tok = session.request(
+        BASE + cfg.get("tokenUrl", "/file/request-download-token"), method="POST", data=data,
+        extra_headers={"Referer": BASE + f"/assist/download?id={fid}", "X-CSRF-Token": token},
+    )
+    try:
+        payload = json.loads(tok.body.strip())
+    except Exception:
+        return False, "token_not_json"
+    if str(payload.get("code")) != "0" or not payload.get("data"):
+        return False, f"token_error:{str(payload.get('msg'))[:80]}"
+    info = payload["data"]
+    host = info.get("host", "")
+    url = host if host.startswith("http") else BASE + host
+    sep = "&" if "?" in url else "?"
+    url = f"{url}{sep}token={urllib.parse.quote(info.get('token', ''))}"
+    got = session.request(url, extra_headers={"Referer": BASE + f"/assist/download?id={fid}"},
+                          timeout=180)
+    raw = got.body.encode("utf-8", "replace")
+    if raw[:5] != b"%PDF-":
+        return False, f"not_pdf:{(got.headers or {}).get('content-type')}"
+    dest.write_bytes(raw)
+    return True, info.get("output_filename", "")
+
+
 def cmd_download(session, home_body, papers, out: Path):
     pdf_dir = out / "pdfs"
     pdf_dir.mkdir(parents=True, exist_ok=True)
-    by_title = {re.sub(r"\W+", "", p["title"].lower()): p for p in papers}
+    wanted = {re.sub(r"\W+", "", p["title"].lower()): p for p in papers}
     results = []
     for rid in my_requests(session, home_body):
         detail = session.request(BASE + f"/assist/detail?id={rid}")
         body = detail.body
-        (out / f"detail_{rid}.html").write_text(body, encoding="utf-8")
         title_m = re.search(r"<title>(.*?)</title>", body, re.S)
         title = re.sub(r"\s+", " ", title_m.group(1)).replace(" - 科研通", "").strip() if title_m else ""
+        clean_title = re.sub(r"^【[^】]+】", "", title)
+        paper = wanted.get(re.sub(r"\W+", "", clean_title.lower()))
+        if not paper:
+            print(rid, "| skip (不在 14 篇清单)", clean_title[:50])
+            continue
         file_ids = re.findall(r'class="assist-file-id"[^>]*value="([A-Za-z0-9]+)"', body)
         if not file_ids:
             file_ids = re.findall(r'value="([A-Za-z0-9]+)"[^>]*class="assist-file-id"', body)
-        print(rid, "|", title[:60], "| files", file_ids)
+        print(rid, "|", clean_title[:60], "| files", file_ids)
         if not file_ids:
-            results.append({"request": rid, "title": title, "status": "waiting"})
+            results.append({"request": rid, "title": title, "n": paper["n"], "status": "waiting"})
             continue
-        paper = by_title.get(re.sub(r"\W+", "", title.lower()))
-        dest = pdf_dir / (f"{paper['n']:02d}_keyantong.pdf" if paper else f"{rid}.pdf")
-        ok = False
+        dest = pdf_dir / (paper.get("slug", f"{paper['n']:02d}") + ".pdf")
+        ok, note = False, ""
         for fid in file_ids:
-            code, data, _ = 0, b"", ""
-            page = session.request(BASE + f"/assist/download?id={fid}",
-                                   extra_headers={"Referer": BASE + f"/assist/detail?id={rid}"})
-            raw = page.body.encode("utf-8", "replace")
-            if raw[:5] != b"%PDF-":
-                (out / f"download_{fid}.html").write_text(page.body, encoding="utf-8")
-                title_m = re.search(r"<title>(.*?)</title>", page.body, re.S)
-                plain = re.sub(r"<script.*?</script>", " ", page.body, flags=re.S)
-                plain = re.sub(r"<[^>]+>", " ", plain)
-                plain = re.sub(r"\s+", " ", plain).strip()
-                links = sorted(set(re.findall(r'href=["\']([^"\']*(?:download|file|pdf)[^"\']*)["\']', page.body, re.I)))
-                refresh = re.findall(r'http-equiv=["\']refresh["\'][^>]*content=["\']([^"\']+)["\']', page.body, re.I)
-                print("   download_resp", page.status, (page.headers or {}).get("content-type"),
-                      len(raw), "|", (title_m.group(1) if title_m else "")[:40],
-                      "| links", links[:6], "| refresh", refresh[:2])
-                print("   page_text", plain[200:900])
-            if raw[:5] == b"%PDF-":
-                dest.write_bytes(raw)
-                ok = True
-            else:
-                m = re.search(r'(https?://[^"\']+\.pdf[^"\']*)', page.body)
-                if m:
-                    got = session.request(m.group(1))
-                    if got.body.encode()[:5] == b"%PDF-":
-                        dest.write_bytes(got.body.encode())
-                        ok = True
+            ok, note = download_file(session, fid, dest)
+            print("   ", "saved" if ok else "blocked", dest.name, note)
             if ok:
-                print("   saved", dest.name, dest.stat().st_size)
                 break
-        results.append({"request": rid, "title": title,
+        results.append({"request": rid, "title": title, "n": paper["n"],
                         "status": "downloaded" if ok else "blocked",
-                        "file": dest.name if ok else None})
+                        "file": dest.name if ok else None, "note": note})
     (out / "download_results.json").write_text(
         json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
     return 0
