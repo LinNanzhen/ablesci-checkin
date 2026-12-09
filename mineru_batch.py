@@ -21,6 +21,8 @@ def run_one(parse_pdf: Path, pdf: Path, outdir: Path, flash: bool, timeout: int)
     cmd = [sys.executable, str(parse_pdf), str(pdf), "--output", str(outdir)]
     if flash:
         cmd.append("--flash")
+    else:
+        cmd.append("--no-sdk")
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     md = outdir / "markdown.md"
     if not md.exists():
