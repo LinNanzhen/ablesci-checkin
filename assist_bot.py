@@ -322,9 +322,12 @@ def cmd_download(session, home_body, papers, out: Path):
             raw = page.body.encode("utf-8", "replace")
             if raw[:5] != b"%PDF-":
                 (out / f"download_{fid}.html").write_text(page.body, encoding="utf-8")
-                title = re.search(r"<title>(.*?)</title>", page.body, re.S)
+                title_m = re.search(r"<title>(.*?)</title>", page.body, re.S)
+                plain = re.sub(r"<script.*?</script>", " ", page.body, flags=re.S)
+                plain = re.sub(r"<[^>]+>", " ", plain)
+                plain = re.sub(r"\s+", " ", plain).strip()
                 print("   download_resp", page.status, (page.headers or {}).get("content-type"),
-                      len(raw), re.sub(r"\s+", " ", (title.group(1) if title else page.body[:200]))[:120])
+                      len(raw), "|", (title_m.group(1) if title_m else "")[:60], "|", plain[:260])
             if raw[:5] == b"%PDF-":
                 dest.write_bytes(raw)
                 ok = True
