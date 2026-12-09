@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""科研通 文献求助机器人：发求助 → 轮询应助 → 下载 PDF。
+
+只做三件事，全部通过你本人账号的登录态：
+  probe     打印 /assist/create 表单字段与“我的求助”入口（不花积分）
+  create    按 papers.json 逐条发求助，悬赏默认 10 积分
+  download  轮询自己的求助，文件到位后下载到 out/pdfs/
+
+设计约束：
+  * 默认 --dry-run，只有显式 --yes 才会真正发求助（花积分）；
+  * 每条求助之间 sleep，避免触发风控；
+  * 不打印 Cookie / 密码，Actions 里额外 ::add-mask::；
+  * 只访问 www.ablesci.com。
+"""
+
+from __future__ import annotations
+
+import argparse
+import html.parser
+import json
+import re
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+
+import ablesci_checkin as ac
+
+BASE = "https://www.ablesci.com"
+
+
+# ------------------------------------------------------------------ 表单解析
+
+
+class FormParser(html.parser.HTMLParser):
+    """Collect the fields of the form whose action contains `needle`."""
+
+    def __init__(self, needle: str = "/assist/create"):
+        super().__init__()
+        self.needle = needle
+        self.in_form = False
+        self.fields: list[dict] = []
+        self.action = ""
+        self._current_select = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = {k: (v or "") for k, v in attrs}
+        if tag == "form":
+            action = attrs.get("action", "")
+            self.in_form = self.needle in action or not action
+            if self.in_form:
+                self.action = action
+            return
+        if not self.in_form:
+            return
+        if tag == "input":
+            name = attrs.get("name")
+            if not name:
+                return
+            self.fields.append({
+                "tag": "input",
+                "name": name,
+                "value": attrs.get("value", ""),
+                "type": attrs.get("type", "text"),
+                "checked": "checked" in attrs,
+            })
+        elif tag == "select":
+            self._current_select = {"tag": "select", "name": attrs.get("name", ""),
+                                    "value": "", "options": []}
+            self.fields.append(self._current_select)
+        elif tag == "option" and self._current_select is not None:
+            self._current_select["options"].append(
+                (attrs.get("value", ""), "selected" in attrs)
+            )
+        elif tag == "textarea":
+            name = attrs.get("name")
+            if name:
+                self.fields.append({"tag": "textarea", "name": name, "value": ""})
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.in_form = False
+        elif tag == "select":
+            self._current_select = None
+
+    def defaults(self) -> dict:
+        data = {}
+        for f in self.fields:
+            if f["tag"] == "select":
+                chosen = next((v for v, sel in f["options"] if sel), None)
+                if chosen is None and f["options"]:
+                    chosen = f["options"][0][0]
+                data[f["name"]] = chosen or ""
+            elif f["tag"] == "input" and f["type"] in ("checkbox", "radio"):
+                if f["checked"]:
+                    data[f["name"]] = f["value"] or "on"
+            elif f["tag"] == "input" and f["type"] == "submit":
+                continue
+            else:
+                data[f["name"]] = f["value"]
+        return data
+
+
+def parse_form(body: str, needle: str = "/assist/create") -> FormParser:
+    parser = FormParser(needle)
+    try:
+        parser.feed(body)
+    except Exception:
+        pass
+    return parser
+
+
+# ------------------------------------------------------------------ 登录
+
+
+def open_session(args):
+    accounts = ac.load_accounts(args)
+    if not accounts:
+        raise SystemExit("没有可用账号：请在 Secrets 里配置 ABLESCI_ACCOUNTS_JSON")
+    ac.register_account_secrets(accounts)
+    ac.mask_actions_secrets()
+    acc = accounts[0]
+    session = ac.AbleSciSession(acc.cookie)
+    home = session.request(BASE + "/user/home")
+    if home.status != 200 or ac.looks_like_login_html(home.body):
+        ok, msg = session.login(acc.email, acc.password)
+        print("login", ok, msg)
+        if not ok:
+            raise SystemExit(2)
+        home = session.request(BASE + "/user/home")
+    m = re.search(r'id="point-has"[^>]*>(\d+)', home.body) or re.search(r"剩余(\d+)积分", home.body)
+    print("session_ok points", m.group(1) if m else "unknown")
+    return session, home.body
+
+
+# ------------------------------------------------------------------ probe
+
+
+def cmd_probe(session, home_body, out: Path):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "home.html").write_text(home_body, encoding="utf-8")
+
+    links = sorted(set(re.findall(r'href="(/[^"#?]*(?:求助|assist|paper)[^"]*)"', home_body)))
+    print("home_links", links[:20])
+
+    create = session.request(BASE + "/assist/create")
+    (out / "create.html").write_text(create.body, encoding="utf-8")
+    form = parse_form(create.body)
+    print("create_status", create.status, "action", form.action or "/assist/create")
+    print("fields", json.dumps(
+        [{"name": f["name"], "type": f.get("type", f["tag"]),
+          "value": (f.get("value") or "")[:40]} for f in form.fields],
+        ensure_ascii=False))
+
+    # discover the "my requests" page from the home page
+    for candidate in ("/user/assist", "/assist/my", "/user/paper", "/user/home"):
+        page = session.request(BASE + candidate)
+        if page.status == 200 and not ac.looks_like_login_html(page.body):
+            (out / (candidate.strip("/").replace("/", "_") + ".html")).write_text(
+                page.body, encoding="utf-8")
+            ids = sorted(set(re.findall(r'/assist/detail\?id=([A-Za-z0-9]+)', page.body)))
+            print("page", candidate, page.status, "detail_ids", ids[:10])
+    return 0
+
+
+# ------------------------------------------------------------------ create
+
+
+FIELD_ALIASES = {
+    "title": ["title", "paper_title", "name"],
+    "doi": ["doi"],
+    "url": ["url", "link", "paper_url"],
+    "point": ["point", "points", "score", "bounty", "reward"],
+    "journal": ["journal", "publisher", "source"],
+    "authors": ["author", "authors", "author_name"],
+    "year": ["year", "pub_year"],
+    "note": ["note", "remark", "message", "content", "desc"],
+    "type": ["type", "paper_type", "file_type"],
+}
+
+
+def fill_form(defaults: dict, paper: dict, points: int) -> dict:
+    data = dict(defaults)
+    values = {
+        "title": paper.get("title", ""),
+        "doi": paper.get("doi", ""),
+        "url": "https://doi.org/" + paper.get("doi", ""),
+        "point": str(points),
+        "journal": paper.get("journal", ""),
+        "authors": paper.get("authors", ""),
+        "year": str(paper.get("year", "") or ""),
+        "note": "口腔虚拟细胞综述纳入文献，仅个人阅读使用。",
+    }
+    for key, aliases in FIELD_ALIASES.items():
+        for alias in aliases:
+            if alias in data:
+                data[alias] = values[key]
+                break
+    return data
+
+
+def cmd_create(session, papers, out: Path, points: int, yes: bool, only=None):
+    create = session.request(BASE + "/assist/create")
+    form = parse_form(create.body)
+    defaults = form.defaults()
+    action = form.action or "/assist/create"
+    print("create_form", create.status, "fields", list(defaults))
+
+    results = []
+    for p in papers:
+        if only and p["n"] not in only:
+            continue
+        data = fill_form(defaults, p, points)
+        print(p["n"], "would_post", {k: (v[:60] if isinstance(v, str) else v)
+                                     for k, v in data.items() if k in
+                                     ("title", "doi", "point", "journal", "year")})
+        if not yes:
+            results.append({"n": p["n"], "status": "dry_run"})
+            continue
+        resp = session.request(action, method="POST", data=data,
+                               extra_headers={"Referer": BASE + "/assist/create"})
+        try:
+            payload = json.loads(resp.body.strip())
+        except Exception:
+            payload = {"code": None, "msg": re.sub(r"\s+", " ", resp.body)[:200]}
+        print(p["n"], "create_resp", payload.get("code"), str(payload.get("msg"))[:120])
+        results.append({"n": p["n"], "status": "posted" if str(payload.get("code")) == "0" else "failed",
+                        "code": payload.get("code"), "msg": payload.get("msg")})
+        time.sleep(8)
+
+    (out / "create_results.json").write_text(
+        json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+    return 0
+
+
+# ------------------------------------------------------------------ download
+
+
+def my_requests(session, home_body: str) -> list[str]:
+    ids = []
+    for candidate in ("/user/assist", "/assist/my", "/user/home"):
+        page = session.request(BASE + candidate)
+        if page.status == 200 and not ac.looks_like_login_html(page.body):
+            ids.extend(re.findall(r'/assist/detail\?id=([A-Za-z0-9]+)', page.body))
+    seen, out = set(), []
+    for i in ids:
+        if i not in seen:
+            seen.add(i)
+            out.append(i)
+    return out
+
+
+def cmd_download(session, home_body, papers, out: Path):
+    pdf_dir = out / "pdfs"
+    pdf_dir.mkdir(parents=True, exist_ok=True)
+    by_title = {re.sub(r"\W+", "", p["title"].lower()): p for p in papers}
+    results = []
+    for rid in my_requests(session, home_body):
+        detail = session.request(BASE + f"/assist/detail?id={rid}")
+        body = detail.body
+        title_m = re.search(r"<title>(.*?)</title>", body, re.S)
+        title = re.sub(r"\s+", " ", title_m.group(1)).replace(" - 科研通", "").strip() if title_m else ""
+        file_ids = re.findall(r'class="assist-file-id"[^>]*value="([A-Za-z0-9]+)"', body)
+        if not file_ids:
+            file_ids = re.findall(r'value="([A-Za-z0-9]+)"[^>]*class="assist-file-id"', body)
+        print(rid, "|", title[:60], "| files", file_ids)
+        if not file_ids:
+            results.append({"request": rid, "title": title, "status": "waiting"})
+            continue
+        paper = by_title.get(re.sub(r"\W+", "", title.lower()))
+        dest = pdf_dir / (f"{paper['n']:02d}_keyantong.pdf" if paper else f"{rid}.pdf")
+        ok = False
+        for fid in file_ids:
+            code, data, _ = 0, b"", ""
+            page = session.request(BASE + f"/assist/download?id={fid}")
+            raw = page.body.encode("utf-8", "replace")
+            if raw[:5] == b"%PDF-":
+                dest.write_bytes(raw)
+                ok = True
+            else:
+                m = re.search(r'(https?://[^"\']+\.pdf[^"\']*)', page.body)
+                if m:
+                    got = session.request(m.group(1))
+                    if got.body.encode()[:5] == b"%PDF-":
+                        dest.write_bytes(got.body.encode())
+                        ok = True
+            if ok:
+                print("   saved", dest.name, dest.stat().st_size)
+                break
+        results.append({"request": rid, "title": title,
+                        "status": "downloaded" if ok else "blocked",
+                        "file": dest.name if ok else None})
+    (out / "download_results.json").write_text(
+        json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+    return 0
+
+
+# ------------------------------------------------------------------ main
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("command", choices=["probe", "create", "download"])
+    ap.add_argument("--papers", default="papers.json")
+    ap.add_argument("--out", default="out")
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--env", default=None)
+    ap.add_argument("--points", type=int, default=10)
+    ap.add_argument("--only", default=None)
+    ap.add_argument("--yes", action="store_true", help="真正发求助（会花积分）")
+    args = ap.parse_args()
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    session, home_body = open_session(args)
+
+    if args.command == "probe":
+        return cmd_probe(session, home_body, out)
+
+    papers = json.loads(Path(args.papers).read_text(encoding="utf-8"))
+    only = {int(x) for x in args.only.split(",")} if args.only else None
+    if args.command == "create":
+        return cmd_create(session, papers, out, args.points, args.yes, only)
+    return cmd_download(session, home_body, papers, out)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
