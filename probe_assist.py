@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Dry-run probe for 科研通 文献求助.
-
-Logs in with the configured account, reads the current points balance and dumps
-the field names of the 求助 form. It never posts a request and never prints
-cookies, passwords or page bodies. Safe to run with the Actions secret.
-"""
+"""Dry-run probe v2: read the 求助 form options and submit handler. No POST."""
 
 import argparse
 import re
@@ -26,44 +21,47 @@ def main() -> int:
     ac.register_account_secrets(accounts)
     ac.mask_actions_secrets()
     acc = accounts[0]
-    print("label", acc.label)
-    print("has_cookie", bool(acc.cookie), "has_password", bool(acc.email and acc.password))
-
     session = ac.AbleSciSession(acc.cookie)
     home = session.request("https://www.ablesci.com/user/home")
-    print("home", home.status, len(home.body))
     if home.status != 200 or ac.looks_like_login_html(home.body):
-        print("cookie unusable, trying password login")
         if not (acc.email and acc.password):
-            print("no password configured")
             return 2
         ok, msg = session.login(acc.email, acc.password)
         print("login_ok", ok, msg)
         if not ok:
             return 2
-        home = session.request("https://www.ablesci.com/user/home")
-        print("home_after_login", home.status, len(home.body))
-
-    match = re.search(r"(?:积分|point)[^0-9]{0,40}(\d{1,7})", home.body, re.I)
-    print("points", match.group(1) if match else "not_found")
 
     create = session.request("https://www.ablesci.com/assist/create")
     print("create", create.status, len(create.body))
-    if create.status != 200 or ac.looks_like_login_html(create.body):
-        print("create page requires login")
-        return 3
-
-    print("form_tags", re.findall(r"<form\b[^>]*>", create.body)[:3])
+    print("csrf_meta", bool(re.search(r'name=["\']csrf-token["\']', create.body)))
+    for m in re.finditer(r"<meta[^>]*csrf[^>]*>", create.body, re.I):
+        print("csrf_tag_len", len(m.group(0)))
     for tag in re.findall(r"<(?:input|select|textarea)\b[^>]*>", create.body):
         name = re.search(r'name=["\']([^"\']+)', tag)
+        if not name:
+            continue
         kind = re.search(r'type=["\']([^"\']+)', tag)
-        if name:
-            print("field", name.group(1), kind.group(1) if kind else "")
-    counts = {}
-    for script in re.findall(r"<script\b[^>]*>(.*?)</script>", create.body, re.S):
-        for path in re.findall(r"['\"](/assist/[a-z\-]+)['\"]", script):
-            counts[path] = counts.get(path, 0) + 1
-    print("assist_endpoints", sorted(counts))
+        value = re.search(r'value=["\']([^"\']*)', tag)
+        ph = re.search(r'placeholder=["\']([^"\']*)', tag)
+        val = value.group(1) if value else ""
+        if (kind and kind.group(1) == "hidden") or "csrf" in name.group(1).lower():
+            val = f"<len {len(val)}>"
+        print("field", name.group(1), kind.group(1) if kind else "", "value=", val[:60],
+              "ph=", (ph.group(1) if ph else "")[:40])
+    # print radio option labels nearby
+    for m in re.finditer(r'name=["\']Assist\[(type|suppl)\]["\'][^>]*value=["\']([^"\']*)', create.body):
+        s = max(0, m.start() - 40); e = min(len(create.body), m.end() + 120)
+        snippet = re.sub(r"\s+", " ", create.body[s:e])
+        print("radio", m.group(1), m.group(2), "|", snippet[:160])
+    # submit handler / ajax
+    for m in re.finditer(r"(assist-create-form|Assist\[doi\])", create.body):
+        s = max(0, m.start() - 300); e = min(len(create.body), m.start() + 1500)
+        block = create.body[s:e]
+        if "ajax" in block or "submit" in block or "url:" in block:
+            print("JS_BLOCK", re.sub(r"\s+", " ", block)[:1200])
+            break
+    for path in sorted(set(re.findall(r"['\"](/assist/[a-z\-]+)['\"]", create.body))):
+        print("endpoint", path)
     return 0
 
 
