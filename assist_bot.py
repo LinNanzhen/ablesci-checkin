@@ -323,7 +323,7 @@ def cmd_download(session, home_body, papers, out: Path):
             if raw[:5] != b"%PDF-":
                 title = re.search(r"<title>(.*?)</title>", page.body, re.S)
                 print("   download_resp", page.status, (page.headers or {}).get("content-type"),
-                      len(raw), re.sub(r"\s+", " ", (title.group(1) if title else page.body))[:120])
+                      len(raw), re.sub(r"\s+", " ", (title.group(1) if title else page.body[:200]))[:120])
             if raw[:5] == b"%PDF-":
                 dest.write_bytes(raw)
                 ok = True
