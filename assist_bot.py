@@ -153,6 +153,10 @@ def cmd_probe(session, home_body, out: Path):
     out.mkdir(parents=True, exist_ok=True)
     (out / "home.html").write_text(home_body, encoding="utf-8")
 
+    point_page = session.request(BASE + "/my/point")
+    (out / "my_point.html").write_text(point_page.body, encoding="utf-8")
+    print("point_page", point_page.status, "balance", points_balance(session))
+
     links = sorted(set(re.findall(r'href="(/[^"#?]*(?:求助|assist|paper)[^"]*)"', home_body)))
     print("home_links", links[:20])
 
