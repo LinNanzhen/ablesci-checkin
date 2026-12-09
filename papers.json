@@ -4,84 +4,96 @@
     "doi": "10.1016/j.identj.2026.111298",
     "title": "Uncovering cell-type heterogeneity identifies LRRC25 as a putative shared immunoregulatory candidate for psoriasis and periodontitis",
     "journal": "International Dental Journal",
-    "year": 2027
+    "year": 2027,
+    "slug": "01_Ma2027_LRRC25-psoriasis-periodontitis"
   },
   {
     "n": 2,
     "doi": "10.21203/rs.3.rs-10584793/v1",
     "title": "BMPR1B in TAMs promoted oral squamous cell carcinoma via increasing SMAD1/EGR1/PD-L1/XBP-1 signaling induced M2 polarization",
     "journal": "Research Square（预印本）",
-    "year": 2026
+    "year": 2026,
+    "slug": "02_Zhuang2026_BMPR1B-TAMs-promoted"
   },
   {
     "n": 3,
     "doi": "10.1007/s10565-026-10255-3",
     "title": "From gingiva to brain: cadmium promotes stroke via vascular mechanisms in periodontitis while vitamin k protects",
     "journal": "Cell Biology and Toxicology",
-    "year": 2026
+    "year": 2026,
+    "slug": "03_Li2026_From-gingiva-brain"
   },
   {
     "n": 4,
     "doi": "10.1016/j.tranon.2026.102918",
     "title": "Identification and functional validation of a four-gene signature associated with radiotherapy resistance in oral squamous cell carcinoma",
     "journal": "Translational Oncology",
-    "year": 2026
+    "year": 2026,
+    "slug": "04_Tang2026_Four-gene-radiotherapy-signature"
   },
   {
     "n": 5,
     "doi": "10.3390/pharmaceutics18111459",
     "title": "IRW-functionalized milk-derived extracellular vesicles promote osteogenic recovery in inflammatory osteolysis via modulation of the TXNIP-NRF2 axis",
     "journal": "Pharmaceutics",
-    "year": 2026
+    "year": 2026,
+    "slug": "05_Wang2026_IRW-functionalized-milk-derived"
   },
   {
     "n": 6,
     "doi": "10.3389/fphys.2026.1995127",
     "title": "Multi-omics characterization of fibroblast subpopulations involved in osteogenic differentiation in periodontitis",
     "journal": "Frontiers in Physiology",
-    "year": 2026
+    "year": 2026,
+    "slug": "06_Jin2026_Multi-omics-characterization"
   },
   {
     "n": 7,
     "doi": "10.3389/fonc.2026.1882429",
     "title": "ORC6 marks a replication-active malignant epithelial state and is associated with immune-low features in oral squamous cell carcinoma",
     "journal": "Frontiers in Oncology",
-    "year": 2026
+    "year": 2026,
+    "slug": "07_Yan2026_ORC6-marks-replication"
   },
   {
     "n": 8,
     "doi": "10.1111/cpr.70203",
     "title": "Single-cell virtual perturbation screening identifies STAT3 as a key regulator of dentinogenesis",
     "journal": "Cell Proliferation",
-    "year": 2026
+    "year": 2026,
+    "slug": "08_Zhu2026_Stat3-dentinogenesis"
   },
   {
     "n": 9,
     "doi": "10.1111/jcpe.70207",
     "title": "Zinc inversely associates with periodontitis risk: an exploratory multi-omics study integrating metallomics, transcriptomics and cellular analyses",
     "journal": "Journal of Clinical Periodontology",
-    "year": 2026
+    "year": 2026,
+    "slug": "09_Lin2026_Zinc-periodontitis"
   },
   {
     "n": 10,
     "doi": "10.3389/fcell.2026.1769105",
     "title": "Characterization of ANXA1 in chemotherapy resistance of head and neck squamous cell carcinoma: insights from artificial intelligence and integrative bioinformatics analysis",
     "journal": "Frontiers in Cell and Developmental Biology",
-    "year": 2026
+    "year": 2026,
+    "slug": "10_Zheng2026_Characterization-ANXA1-chemotherapy"
   },
   {
     "n": 11,
     "doi": "10.3390/genes17111472",
     "title": "Computational hazard prioritization of aerosolized E-cigarette flavoring additives using virtual knockout, molecular dynamics, and human genetic follow-up",
     "journal": "Genes",
-    "year": 2026
+    "year": 2026,
+    "slug": "11_Xian2026_Computational-hazard-prioritization"
   },
   {
     "n": 12,
     "doi": "10.1007/s12672-026-05790-8",
     "title": "MORC2 defines replication licensing-associated proliferative programs and an immunosuppressive microenvironment in oral squamous cell carcinoma",
     "journal": "Discover Oncology",
-    "year": 2026
+    "year": 2026,
+    "slug": "12_Jiang2026_MORC2-defines-replication"
   },
   {
     "n": 13,
@@ -89,13 +101,15 @@
     "title": "A multiomic atlas of human early skeletal development",
     "journal": "bioRxiv（预印本）",
     "year": 2024,
-    "published_doi": "10.1038/s41586-024-08189-z"
+    "published_doi": "10.1038/s41586-024-08189-z",
+    "slug": "13_To2024_A-multiomic-atlas"
   },
   {
     "n": 14,
     "doi": "10.1038/s41467-024-45199-x",
     "title": "Single-cell multiomics decodes regulatory programs for mouse secondary palate development",
     "journal": "Nature Communications",
-    "year": 2024
+    "year": 2024,
+    "slug": "14_Yan2024_Single-cell-multiomics"
   }
 ]
