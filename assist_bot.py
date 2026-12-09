@@ -128,9 +128,22 @@ def open_session(args):
         if not ok:
             raise SystemExit(2)
         home = session.request(BASE + "/user/home")
-    m = re.search(r'id="point-has"[^>]*>(\d+)', home.body) or re.search(r"剩余(\d+)积分", home.body)
-    print("session_ok points", m.group(1) if m else "unknown")
+    balance = points_balance(session)
+    print("session_ok points", balance if balance is not None else "unknown")
     return session, home.body
+
+
+def points_balance(session):
+    page = session.request(BASE + "/my/point")
+    for pat in (
+        r'id="point-has"[^>]*>\s*(\d+)',
+        r"(?:当前积分|剩余积分|积分余额|可用积分)[^0-9]{0,30}(\d+)",
+        r"(\d+)\s*积分",
+    ):
+        m = re.search(pat, page.body)
+        if m:
+            return m.group(1)
+    return None
 
 
 # ------------------------------------------------------------------ probe
@@ -167,15 +180,14 @@ def cmd_probe(session, home_body, out: Path):
 
 
 FIELD_ALIASES = {
-    "title": ["title", "paper_title", "name"],
-    "doi": ["doi"],
-    "url": ["url", "link", "paper_url"],
-    "point": ["point", "points", "score", "bounty", "reward"],
-    "journal": ["journal", "publisher", "source"],
-    "authors": ["author", "authors", "author_name"],
-    "year": ["year", "pub_year"],
-    "note": ["note", "remark", "message", "content", "desc"],
-    "type": ["type", "paper_type", "file_type"],
+    "title": ["Assist[title]", "title", "paper_title"],
+    "doi": ["Assist[doi]", "doi"],
+    "url": ["Assist[url]", "url", "link"],
+    "point": ["Assist[point]", "point", "points"],
+    "note": ["Assist[note]", "note", "remark"],
+    "remark": ["Assist[remark]"],
+    "type": ["Assist[type]", "type"],
+    "suppl": ["Assist[suppl]"],
 }
 
 
@@ -186,10 +198,10 @@ def fill_form(defaults: dict, paper: dict, points: int) -> dict:
         "doi": paper.get("doi", ""),
         "url": "https://doi.org/" + paper.get("doi", ""),
         "point": str(points),
-        "journal": paper.get("journal", ""),
-        "authors": paper.get("authors", ""),
-        "year": str(paper.get("year", "") or ""),
-        "note": "口腔虚拟细胞综述纳入文献，仅个人阅读使用。",
+        "note": "用于口腔虚拟细胞综述的文献精读，仅个人阅读，不外传。",
+        "remark": "",
+        "type": "1",
+        "suppl": "0",
     }
     for key, aliases in FIELD_ALIASES.items():
         for alias in aliases:
@@ -199,12 +211,24 @@ def fill_form(defaults: dict, paper: dict, points: int) -> dict:
     return data
 
 
+def csrf_token(body: str) -> str:
+    for pat in (
+        r'<meta[^>]*name=["\']csrf-token["\'][^>]*content=["\']([^"\']+)',
+        r'<meta[^>]*content=["\']([^"\']+)["\'][^>]*name=["\']csrf-token["\']',
+    ):
+        m = re.search(pat, body, re.I)
+        if m:
+            return m.group(1)
+    return ""
+
+
 def cmd_create(session, papers, out: Path, points: int, yes: bool, only=None):
     create = session.request(BASE + "/assist/create")
     form = parse_form(create.body)
     defaults = form.defaults()
     action = form.action or "/assist/create"
-    print("create_form", create.status, "fields", list(defaults))
+    token = csrf_token(create.body)
+    print("create_form", create.status, "fields", list(defaults), "csrf", bool(token))
 
     results = []
     for p in papers:
@@ -217,8 +241,24 @@ def cmd_create(session, papers, out: Path, points: int, yes: bool, only=None):
         if not yes:
             results.append({"n": p["n"], "status": "dry_run"})
             continue
-        resp = session.request(action, method="POST", data=data,
-                               extra_headers={"Referer": BASE + "/assist/create"})
+        payload = dict(data)
+        if token:
+            payload["_csrf"] = token
+        dup = session.request(
+            BASE + "/assist/check-before-assist-create?"
+            + urllib.parse.urlencode({"doi": p["doi"], "title": p["title"]}))
+        try:
+            dup_payload = json.loads(dup.body)
+        except Exception:
+            dup_payload = None
+        if isinstance(dup_payload, dict) and str(dup_payload.get("code")) not in ("0", "None"):
+            print(p["n"], "skip_duplicate", str(dup_payload.get("msg"))[:100])
+            results.append({"n": p["n"], "status": "duplicate",
+                            "msg": dup_payload.get("msg")})
+            continue
+        resp = session.request(action, method="POST", data=payload,
+                               extra_headers={"Referer": BASE + "/assist/create",
+                                              "X-CSRF-Token": token})
         try:
             payload = json.loads(resp.body.strip())
         except Exception:
@@ -238,7 +278,7 @@ def cmd_create(session, papers, out: Path, points: int, yes: bool, only=None):
 
 def my_requests(session, home_body: str) -> list[str]:
     ids = []
-    for candidate in ("/user/assist", "/assist/my", "/user/home"):
+    for candidate in ("/my/assist-my", "/user/home"):
         page = session.request(BASE + candidate)
         if page.status == 200 and not ac.looks_like_login_html(page.body):
             ids.extend(re.findall(r'/assist/detail\?id=([A-Za-z0-9]+)', page.body))
