@@ -296,7 +296,10 @@ def my_requests(session, home_body: str) -> list[str]:
 
 def download_file(session, fid, dest: Path):
     """科研通两段式下载：进度页取 config → 申请令牌 → 拉文件。"""
-    page = session.request(BASE + f"/assist/download?id={fid}")
+    try:
+        page = session.request(BASE + f"/assist/download?id={fid}", timeout=40)
+    except Exception as exc:
+        return False, f"page_error:{type(exc).__name__}"
     if page.body.encode("utf-8", "replace")[:5] == b"%PDF-":
         dest.write_bytes(page.body.encode("utf-8", "replace"))
         return True, "direct"
@@ -317,26 +320,33 @@ def download_file(session, fid, dest: Path):
         "file_server": str(cfg.get("defaultServerId") or "2"),
         "remove_sensitive": "1",
     }
-    tok = session.request(
-        BASE + cfg.get("tokenUrl", "/file/request-download-token"), method="POST", data=data,
-        extra_headers={"Referer": BASE + f"/assist/download?id={fid}", "X-CSRF-Token": token},
-    )
+    try:
+        tok = session.request(
+            BASE + cfg.get("tokenUrl", "/file/request-download-token"), method="POST", data=data,
+            extra_headers={"Referer": BASE + f"/assist/download?id={fid}", "X-CSRF-Token": token},
+            timeout=40,
+        )
+    except Exception as exc:
+        return False, f"token_error:{type(exc).__name__}"
     try:
         payload = json.loads(tok.body.strip())
     except Exception:
-        return False, "token_not_json"
+        return False, f"token_not_json:{tok.status}"
     if str(payload.get("code")) != "0" or not payload.get("data"):
-        return False, f"token_error:{str(payload.get('msg'))[:80]}"
+        return False, f"token_reject:{str(payload.get('msg'))[:80]}"
     info = payload["data"]
     host = info.get("host", "")
     url = host if host.startswith("http") else BASE + host
     sep = "&" if "?" in url else "?"
     url = f"{url}{sep}token={urllib.parse.quote(info.get('token', ''))}"
-    got = session.request(url, extra_headers={"Referer": BASE + f"/assist/download?id={fid}"},
-                          timeout=180)
+    try:
+        got = session.request(url, extra_headers={"Referer": BASE + f"/assist/download?id={fid}"},
+                              timeout=120)
+    except Exception as exc:
+        return False, f"file_error:{type(exc).__name__}"
     raw = got.body.encode("utf-8", "replace")
     if raw[:5] != b"%PDF-":
-        return False, f"not_pdf:{(got.headers or {}).get('content-type')}"
+        return False, f"not_pdf:{(got.headers or {}).get('content-type')}:{got.status}"
     dest.write_bytes(raw)
     return True, info.get("output_filename", "")
 
