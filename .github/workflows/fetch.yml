@@ -85,6 +85,10 @@ jobs:
           MINERU_TOKEN: ${{ secrets.MINERU_TOKEN }}
         run: python3 mineru_batch.py --pdfs out/pdfs --out out/markdown --skill mineru-skill
 
+      - name: XML 兜底转 Markdown
+        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'mineru' || inputs.mode == 'all')
+        run: python3 xml_to_md.py --xml out/xml --out out/markdown
+
       - name: 上传产物
         if: always()
         uses: actions/upload-artifact@v4
