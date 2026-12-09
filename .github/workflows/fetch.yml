@@ -82,13 +82,13 @@ jobs:
           ABLESCI_ACCOUNTS_JSON: ${{ secrets.ABLESCI_ACCOUNTS_JSON }}
           ABLESCI_ACCOUNTS: ${{ secrets.ABLESCI_ACCOUNTS }}
           ABLESCI_COOKIE: ${{ secrets.ABLESCI_COOKIE }}
-        run: python3 assist_bot.py download --out out
+        run: python3 assist_bot.py download --out out ${{ inputs.only != '' && format('--only {0}', inputs.only) || '' }}
 
       - name: MinerU 转 Markdown
         if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'mineru' || inputs.mode == 'all')
         env:
           MINERU_TOKEN: ${{ secrets.MINERU_TOKEN }}
-        run: python3 mineru_batch.py --pdfs out/pdfs --out out/markdown --skill mineru-skill
+        run: python3 mineru_batch.py --pdfs out/pdfs --out out/markdown --skill mineru-skill ${{ inputs.only != '' && format('--only {0}', inputs.only) || '' }}
 
       - name: XML 兜底转 Markdown
         if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'mineru' || inputs.mode == 'all')
