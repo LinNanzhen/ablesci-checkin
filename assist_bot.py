@@ -326,8 +326,12 @@ def cmd_download(session, home_body, papers, out: Path):
                 plain = re.sub(r"<script.*?</script>", " ", page.body, flags=re.S)
                 plain = re.sub(r"<[^>]+>", " ", plain)
                 plain = re.sub(r"\s+", " ", plain).strip()
+                links = sorted(set(re.findall(r'href=["\']([^"\']*(?:download|file|pdf)[^"\']*)["\']', page.body, re.I)))
+                refresh = re.findall(r'http-equiv=["\']refresh["\'][^>]*content=["\']([^"\']+)["\']', page.body, re.I)
                 print("   download_resp", page.status, (page.headers or {}).get("content-type"),
-                      len(raw), "|", (title_m.group(1) if title_m else "")[:60], "|", plain[:260])
+                      len(raw), "|", (title_m.group(1) if title_m else "")[:40],
+                      "| links", links[:6], "| refresh", refresh[:2])
+                print("   page_text", plain[200:900])
             if raw[:5] == b"%PDF-":
                 dest.write_bytes(raw)
                 ok = True
