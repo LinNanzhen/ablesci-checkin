@@ -254,6 +254,8 @@ def try_oa(doi, journal, dest, xml_dir=None, published_doi=None):
 
 
 def slug(p):
+    if p.get("slug"):
+        return p["slug"]
     t = re.sub(r"[^A-Za-z0-9]+", "-", p["title"])[:50].strip("-")
     return f"{p['n']:02d}_{t}"
 
