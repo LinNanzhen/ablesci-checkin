@@ -302,6 +302,7 @@ def cmd_download(session, home_body, papers, out: Path):
     for rid in my_requests(session, home_body):
         detail = session.request(BASE + f"/assist/detail?id={rid}")
         body = detail.body
+        (out / f"detail_{rid}.html").write_text(body, encoding="utf-8")
         title_m = re.search(r"<title>(.*?)</title>", body, re.S)
         title = re.sub(r"\s+", " ", title_m.group(1)).replace(" - 科研通", "").strip() if title_m else ""
         file_ids = re.findall(r'class="assist-file-id"[^>]*value="([A-Za-z0-9]+)"', body)
@@ -316,8 +317,13 @@ def cmd_download(session, home_body, papers, out: Path):
         ok = False
         for fid in file_ids:
             code, data, _ = 0, b"", ""
-            page = session.request(BASE + f"/assist/download?id={fid}")
+            page = session.request(BASE + f"/assist/download?id={fid}",
+                                   extra_headers={"Referer": BASE + f"/assist/detail?id={rid}"})
             raw = page.body.encode("utf-8", "replace")
+            if raw[:5] != b"%PDF-":
+                title = re.search(r"<title>(.*?)</title>", page.body, re.S)
+                print("   download_resp", page.status, (page.headers or {}).get("content-type"),
+                      len(raw), re.sub(r"\s+", " ", (title.group(1) if title else page.body))[:120])
             if raw[:5] == b"%PDF-":
                 dest.write_bytes(raw)
                 ok = True
