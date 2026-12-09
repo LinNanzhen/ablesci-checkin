@@ -297,7 +297,7 @@ def my_requests(session, home_body: str) -> list[str]:
 def download_file(session, fid, dest: Path):
     """科研通两段式下载：进度页取 config → 申请令牌 → 拉文件。"""
     try:
-        page = session.request(BASE + f"/assist/download?id={fid}", timeout=40)
+        page = session.request(BASE + f"/assist/download?id={fid}", timeout=60)
     except Exception as exc:
         return False, f"page_error:{type(exc).__name__}"
     if page.body.encode("utf-8", "replace")[:5] == b"%PDF-":
@@ -324,7 +324,7 @@ def download_file(session, fid, dest: Path):
         tok = session.request(
             BASE + cfg.get("tokenUrl", "/file/request-download-token"), method="POST", data=data,
             extra_headers={"Referer": BASE + f"/assist/download?id={fid}", "X-CSRF-Token": token},
-            timeout=40,
+            timeout=90,
         )
     except Exception as exc:
         return False, f"token_error:{type(exc).__name__}"
@@ -341,7 +341,7 @@ def download_file(session, fid, dest: Path):
     url = f"{url}{sep}token={urllib.parse.quote(info.get('token', ''))}"
     try:
         got = session.request(url, extra_headers={"Referer": BASE + f"/assist/download?id={fid}"},
-                              timeout=120)
+                              timeout=180)
     except Exception as exc:
         return False, f"file_error:{type(exc).__name__}"
     raw = got.body.encode("utf-8", "replace")
@@ -351,13 +351,23 @@ def download_file(session, fid, dest: Path):
     return True, info.get("output_filename", "")
 
 
+def _safe(session, url, **kw):
+    try:
+        return session.request(url, **kw)
+    except Exception as exc:
+        print("req_error", url.split("?")[0], type(exc).__name__)
+        return None
+
+
 def cmd_download(session, home_body, papers, out: Path):
     pdf_dir = out / "pdfs"
     pdf_dir.mkdir(parents=True, exist_ok=True)
     wanted = {re.sub(r"\W+", "", p["title"].lower()): p for p in papers}
     results = []
     for rid in my_requests(session, home_body):
-        detail = session.request(BASE + f"/assist/detail?id={rid}")
+        detail = _safe(session, BASE + f"/assist/detail?id={rid}", timeout=60)
+        if detail is None:
+            continue
         body = detail.body
         title_m = re.search(r"<title>(.*?)</title>", body, re.S)
         title = re.sub(r"\s+", " ", title_m.group(1)).replace(" - 科研通", "").strip() if title_m else ""
@@ -385,6 +395,8 @@ def cmd_download(session, home_body, papers, out: Path):
                         "file": dest.name if ok else None, "note": note})
     (out / "download_results.json").write_text(
         json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+    print("summary downloaded", sum(1 for r in results if r["status"] == "downloaded"),
+          "of", len(results))
     return 0
 
 
