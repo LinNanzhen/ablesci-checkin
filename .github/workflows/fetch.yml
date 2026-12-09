@@ -1,0 +1,38 @@
+name: Fetch included papers
+
+# Phase 1: lawful OA download from the runner (no points).
+# Phase 2: report each remaining DOI's minimum 科研通 bounty (no 求助 posted).
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/paper-fetch
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安装证书包
+        run: python3 -m pip install --quiet certifi
+      - name: 抓取与报价
+        env:
+          ABLESCI_ACCOUNTS_JSON: ${{ secrets.ABLESCI_ACCOUNTS_JSON }}
+          ABLESCI_ACCOUNTS: ${{ secrets.ABLESCI_ACCOUNTS }}
+          ABLESCI_COOKIE: ${{ secrets.ABLESCI_COOKIE }}
+        run: python3 fetch_papers.py --out out
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: papers
+          path: out
+          if-no-files-found: warn
