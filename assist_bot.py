@@ -22,6 +22,7 @@ import re
 import sys
 import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import ablesci_checkin as ac
@@ -294,15 +295,28 @@ def my_requests(session, home_body: str) -> list[str]:
     return out
 
 
+def fetch_binary(session, url, referer=None, timeout=180):
+    """Raw bytes, no UTF-8 decode (PDFs must not go through _read)."""
+    headers = dict(session.base_headers)
+    if referer:
+        headers["Referer"] = referer
+    headers["Accept"] = "application/pdf,*/*;q=0.8"
+    req = urllib.request.Request(url, headers=headers)
+    with session.opener.open(req, timeout=timeout) as r:
+        return r.status, r.read(), {str(k).lower(): str(v) for k, v in r.headers.items()}
+
+
 def download_file(session, fid, dest: Path):
     """科研通两段式下载：进度页取 config → 申请令牌 → 拉文件。"""
     try:
-        page = session.request(BASE + f"/assist/download?id={fid}", timeout=60)
+        _, page_raw, page_headers = fetch_binary(
+            session, BASE + f"/assist/download?id={fid}", timeout=60)
     except Exception as exc:
         return False, f"page_error:{type(exc).__name__}"
-    if page.body.encode("utf-8", "replace")[:5] == b"%PDF-":
-        dest.write_bytes(page.body.encode("utf-8", "replace"))
+    if page_raw[:5] == b"%PDF-":
+        dest.write_bytes(page_raw)
         return True, "direct"
+    page = type("P", (), {"body": page_raw.decode("utf-8", "replace")})()
     m = re.search(r"const config\s*=\s*(\{.*?\});", page.body, re.S)
     if not m:
         return False, "no_config"
@@ -340,13 +354,12 @@ def download_file(session, fid, dest: Path):
     sep = "&" if "?" in url else "?"
     url = f"{url}{sep}token={urllib.parse.quote(info.get('token', ''))}"
     try:
-        got = session.request(url, extra_headers={"Referer": BASE + f"/assist/download?id={fid}"},
-                              timeout=180)
+        status, raw, got_headers = fetch_binary(
+            session, url, referer=BASE + f"/assist/download?id={fid}", timeout=300)
     except Exception as exc:
         return False, f"file_error:{type(exc).__name__}"
-    raw = got.body.encode("utf-8", "replace")
     if raw[:5] != b"%PDF-":
-        return False, f"not_pdf:{(got.headers or {}).get('content-type')}:{got.status}"
+        return False, f"not_pdf:{got_headers.get('content-type')}:{status}"
     dest.write_bytes(raw)
     return True, info.get("output_filename", "")
 
@@ -359,9 +372,11 @@ def _safe(session, url, **kw):
         return None
 
 
-def cmd_download(session, home_body, papers, out: Path):
+def cmd_download(session, home_body, papers, out: Path, only=None):
     pdf_dir = out / "pdfs"
     pdf_dir.mkdir(parents=True, exist_ok=True)
+    if only:
+        papers = [p for p in papers if p["n"] in only]
     wanted = {re.sub(r"\W+", "", p["title"].lower()): p for p in papers}
     results = []
     for rid in my_requests(session, home_body):
@@ -426,7 +441,7 @@ def main():
     only = {int(x) for x in args.only.split(",")} if args.only else None
     if args.command == "create":
         return cmd_create(session, papers, out, args.points, args.yes, only)
-    return cmd_download(session, home_body, papers, out)
+    return cmd_download(session, home_body, papers, out, only)
 
 
 if __name__ == "__main__":
