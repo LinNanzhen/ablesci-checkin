@@ -17,7 +17,7 @@ on:
       only:
         description: '只处理这些序号，如 1,9（留空=全部）'
         default: ''
-      yes:
+      confirm:
         description: '确认发求助并花积分（create 必勾）'
         type: boolean
         default: false
@@ -52,7 +52,7 @@ jobs:
           CMD="${{ inputs.command }}"
           ARGS="--out out --points ${{ inputs.points }}"
           if [ -n "${{ inputs.only }}" ]; then ARGS="$ARGS --only ${{ inputs.only }}"; fi
-          if [ "$CMD" = "create" ] && [ "${{ inputs.yes }}" = "true" ]; then ARGS="$ARGS --yes"; fi
+          if [ "$CMD" = "create" ] && [ "${{ inputs.confirm }}" = "true" ]; then ARGS="$ARGS --yes"; fi
           python3 assist_bot.py "$CMD" $ARGS
 
       - name: 上传产物
