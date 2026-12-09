@@ -45,7 +45,7 @@ def main() -> int:
     ap.add_argument("--pdfs", default="out/pdfs")
     ap.add_argument("--out", default="out/markdown")
     ap.add_argument("--skill", default="mineru-skill")
-    ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--timeout", type=int, default=240)
     ap.add_argument("--only", default=None)
     args = ap.parse_args()
 
@@ -60,11 +60,11 @@ def main() -> int:
     out_root = Path(args.out)
     out_root.mkdir(parents=True, exist_ok=True)
     results = []
-    only = set(args.only.split(",")) if args.only else None
+    only = {x.strip() for x in args.only.split(",") if x.strip()} if args.only else None
 
     for pdf in sorted(pdf_dir.glob("*.pdf")):
         slug = pdf.stem
-        if only and slug not in only:
+        if only and slug.split("_", 1)[0] not in only and slug not in only:
             continue
         outdir = out_root / slug
         if (outdir / "markdown.md").exists():
@@ -81,7 +81,8 @@ def main() -> int:
             res = {"ok": False, "returncode": -1, "err": "timeout"}
         res["slug"] = slug
         res["size_mb"] = round(size_mb, 1)
-        print(slug, "OK" if res["ok"] else "FAIL", res.get("bytes"), (res.get("err") or "")[:160])
+        print(slug, "OK" if res["ok"] else "FAIL", res.get("bytes"),
+              (res.get("err") or "")[:200], (res.get("tail") or "")[:300])
         results.append(res)
 
     (Path(args.out).parent / "mineru_results.json").write_text(
