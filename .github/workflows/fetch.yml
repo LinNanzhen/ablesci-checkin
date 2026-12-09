@@ -46,7 +46,12 @@ jobs:
           python-version: '3.11'
 
       - name: 安装依赖
-        run: python3 -m pip install --quiet certifi requests
+        run: |
+          python3 -m pip install --quiet certifi requests
+          if ! command -v pandoc >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq pandoc
+          fi
+          pandoc --version | head -1
 
       - name: 抓取 OA 全文
         env:
