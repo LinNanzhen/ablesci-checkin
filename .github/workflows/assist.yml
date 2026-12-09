@@ -22,6 +22,10 @@ on:
         type: boolean
         default: false
 
+  schedule:
+    # 每 6 小时轮询一次应助结果（只下载，不花积分）
+    - cron: '17 */6 * * *'
+
 permissions:
   contents: read
 
@@ -49,7 +53,7 @@ jobs:
           ABLESCI_ACCOUNTS: ${{ secrets.ABLESCI_ACCOUNTS }}
           ABLESCI_COOKIE: ${{ secrets.ABLESCI_COOKIE }}
         run: |
-          CMD="${{ inputs.command }}"
+          if [ "${{ github.event_name }}" = "schedule" ]; then CMD="download"; else CMD="${{ inputs.command }}"; fi
           ARGS="--out out --points ${{ inputs.points }}"
           if [ -n "${{ inputs.only }}" ]; then ARGS="$ARGS --only ${{ inputs.only }}"; fi
           if [ "$CMD" = "create" ] && [ "${{ inputs.confirm }}" = "true" ]; then ARGS="$ARGS --yes"; fi
