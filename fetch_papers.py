@@ -235,12 +235,17 @@ def try_oa(doi, journal, dest, xml_dir=None, published_doi=None):
             dest.unlink(missing_ok=True)
 
     for url in oa_candidates(doi, journal, published_doi=published_doi):
-        code, _ = _get(url, dest, referer="https://doi.org/" + doi)
-        ok = _is_pdf(dest)
-        attempts.append({"url": url, "status": code, "bytes": dest.stat().st_size if ok else 0, "ok": ok})
-        if ok:
-            return url, "oa", attempts
-        dest.unlink(missing_ok=True)
+        for attempt in range(2):
+            code, _ = _get(url, dest, referer="https://doi.org/" + doi)
+            ok = _is_pdf(dest)
+            attempts.append({"url": url, "status": code,
+                             "bytes": dest.stat().st_size if ok else 0, "ok": ok,
+                             "attempt": attempt + 1})
+            if ok:
+                return url, "oa", attempts
+            dest.unlink(missing_ok=True)
+            if attempt == 0:
+                time.sleep(4)
 
     # Last resort: keep the JATS full text so it can still become Markdown.
     if pmcid and xml_dir is not None:
