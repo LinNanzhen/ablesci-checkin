@@ -1,10 +1,26 @@
 name: Fetch included papers
 
-# Phase 1: lawful OA download from the runner (no points).
-# Phase 2: report each remaining DOI's minimum 科研通 bounty (no 求助 posted).
+# 云端流水线：OA 抓取 → 科研通求助/下载 → MinerU 转 Markdown。
+# 手动触发时用 mode 选择阶段；push 到本分支只跑 OA（不花积分）。
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: '阶段：oa / probe / create / download / mineru / all'
+        type: choice
+        default: oa
+        options: [oa, probe, create, download, mineru, all]
+      points:
+        description: '科研通悬赏积分（最低 10）'
+        default: '10'
+      only:
+        description: '只处理这些序号，如 1,9（留空=全部）'
+        default: ''
+      confirm_create:
+        description: '确认发求助并花积分（create/all 必填 true）'
+        type: boolean
+        default: false
   push:
     branches:
       - feat/paper-fetch
@@ -12,23 +28,67 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: fetch-papers
+  cancel-in-progress: false
+
 jobs:
   fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - name: 检出 MinerU 技能
+        uses: actions/checkout@v4
+        with:
+          repository: LinNanzhen/pdf-mineru-extract
+          path: mineru-skill
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: 安装证书包
-        run: python3 -m pip install --quiet certifi
-      - name: 抓取与报价
+
+      - name: 安装依赖
+        run: python3 -m pip install --quiet certifi requests
+
+      - name: 抓取 OA 全文
         env:
           ABLESCI_ACCOUNTS_JSON: ${{ secrets.ABLESCI_ACCOUNTS_JSON }}
           ABLESCI_ACCOUNTS: ${{ secrets.ABLESCI_ACCOUNTS }}
           ABLESCI_COOKIE: ${{ secrets.ABLESCI_COOKIE }}
-        run: python3 fetch_papers.py --out out
+        run: python3 fetch_papers.py --out out ${{ inputs.only != '' && format('--only {0}', inputs.only) || '' }}
+
+      - name: 探测科研通表单
+        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'probe' || inputs.mode == 'all')
+        env:
+          ABLESCI_ACCOUNTS_JSON: ${{ secrets.ABLESCI_ACCOUNTS_JSON }}
+          ABLESCI_ACCOUNTS: ${{ secrets.ABLESCI_ACCOUNTS }}
+          ABLESCI_COOKIE: ${{ secrets.ABLESCI_COOKIE }}
+        run: python3 assist_bot.py probe --out out
+
+      - name: 发求助（花积分）
+        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'create' || inputs.mode == 'all') && inputs.confirm_create
+        env:
+          ABLESCI_ACCOUNTS_JSON: ${{ secrets.ABLESCI_ACCOUNTS_JSON }}
+          ABLESCI_ACCOUNTS: ${{ secrets.ABLESCI_ACCOUNTS }}
+          ABLESCI_COOKIE: ${{ secrets.ABLESCI_COOKIE }}
+        run: python3 assist_bot.py create --out out --points ${{ inputs.points }} --yes ${{ inputs.only != '' && format('--only {0}', inputs.only) || '' }}
+
+      - name: 轮询并下载应助文件
+        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'download' || inputs.mode == 'all')
+        env:
+          ABLESCI_ACCOUNTS_JSON: ${{ secrets.ABLESCI_ACCOUNTS_JSON }}
+          ABLESCI_ACCOUNTS: ${{ secrets.ABLESCI_ACCOUNTS }}
+          ABLESCI_COOKIE: ${{ secrets.ABLESCI_COOKIE }}
+        run: python3 assist_bot.py download --out out
+
+      - name: MinerU 转 Markdown
+        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'mineru' || inputs.mode == 'all')
+        env:
+          MINERU_TOKEN: ${{ secrets.MINERU_TOKEN }}
+        run: python3 mineru_batch.py --pdfs out/pdfs --out out/markdown --skill mineru-skill
+
       - name: 上传产物
         if: always()
         uses: actions/upload-artifact@v4
