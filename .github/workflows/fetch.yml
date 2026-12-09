@@ -1,7 +1,7 @@
 name: Fetch included papers
 
 # 云端流水线：OA 抓取 → 科研通求助/下载 → MinerU 转 Markdown。
-# 手动触发时用 mode 选择阶段；push 到本分支只跑 OA（不花积分）。
+# 手动触发时用 mode 选择阶段；不随 push 自动跑，避免重复消耗。
 
 on:
   workflow_dispatch:
@@ -21,10 +21,6 @@ on:
         description: '确认发求助并花积分（create/all 必填 true）'
         type: boolean
         default: false
-  push:
-    branches:
-      - feat/paper-fetch
-
 permissions:
   contents: read
 
