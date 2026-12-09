@@ -1,0 +1,30 @@
+name: Probe 科研通 求助
+
+# Dry-run only: logs in, reads points, dumps the request-form field names.
+# It does not create a 求助 and does not spend points.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 探测（不花积分）
+        env:
+          ABLESCI_ACCOUNTS_JSON: ${{ secrets.ABLESCI_ACCOUNTS_JSON }}
+          ABLESCI_ACCOUNTS: ${{ secrets.ABLESCI_ACCOUNTS }}
+          ABLESCI_COOKIE: ${{ secrets.ABLESCI_COOKIE }}
+        run: python3 probe_assist.py
