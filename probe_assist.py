@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Dry-run probe v2: read the 求助 form options and submit handler. No POST."""
+"""Dry-run probe v3: lowest points, balance, duplicate-check endpoint. No create."""
 
 import argparse
+import json
 import re
 import sys
 
 import ablesci_checkin as ac
+
+SAMPLE_DOI = "10.1111/cpr.70203"
 
 
 def main() -> int:
@@ -13,10 +16,8 @@ def main() -> int:
     parser.add_argument("--config", default=None)
     parser.add_argument("--env", default=None)
     args = parser.parse_args()
-
     accounts = ac.load_accounts(args)
     if not accounts:
-        print("no account configured")
         return 1
     ac.register_account_secrets(accounts)
     ac.mask_actions_secrets()
@@ -30,38 +31,33 @@ def main() -> int:
         print("login_ok", ok, msg)
         if not ok:
             return 2
+        home = session.request("https://www.ablesci.com/user/home")
+
+    print("home", home.status, len(home.body))
+    for m in re.finditer("积分", home.body):
+        s = max(0, m.start() - 120); e = min(len(home.body), m.start() + 60)
+        print("HOME_POINTS", re.sub(r"\s+", " ", home.body[s:e])[:220])
+    for path in ("/user/point", "/user/score", "/user/points"):
+        r = session.request("https://www.ablesci.com" + path)
+        print("try", path, r.status, len(r.body))
 
     create = session.request("https://www.ablesci.com/assist/create")
     print("create", create.status, len(create.body))
-    print("csrf_meta", bool(re.search(r'name=["\']csrf-token["\']', create.body)))
-    for m in re.finditer(r"<meta[^>]*csrf[^>]*>", create.body, re.I):
-        print("csrf_tag_len", len(m.group(0)))
-    for tag in re.findall(r"<(?:input|select|textarea)\b[^>]*>", create.body):
-        name = re.search(r'name=["\']([^"\']+)', tag)
-        if not name:
-            continue
-        kind = re.search(r'type=["\']([^"\']+)', tag)
-        value = re.search(r'value=["\']([^"\']*)', tag)
-        ph = re.search(r'placeholder=["\']([^"\']*)', tag)
-        val = value.group(1) if value else ""
-        if (kind and kind.group(1) == "hidden") or "csrf" in name.group(1).lower():
-            val = f"<len {len(val)}>"
-        print("field", name.group(1), kind.group(1) if kind else "", "value=", val[:60],
-              "ph=", (ph.group(1) if ph else "")[:40])
-    # print radio option labels nearby
-    for m in re.finditer(r'name=["\']Assist\[(type|suppl)\]["\'][^>]*value=["\']([^"\']*)', create.body):
-        s = max(0, m.start() - 40); e = min(len(create.body), m.end() + 120)
-        snippet = re.sub(r"\s+", " ", create.body[s:e])
-        print("radio", m.group(1), m.group(2), "|", snippet[:160])
-    # submit handler / ajax
-    for m in re.finditer(r"(assist-create-form|Assist\[doi\])", create.body):
-        s = max(0, m.start() - 300); e = min(len(create.body), m.start() + 1500)
-        block = create.body[s:e]
-        if "ajax" in block or "submit" in block or "url:" in block:
-            print("JS_BLOCK", re.sub(r"\s+", " ", block)[:1200])
-            break
-    for path in sorted(set(re.findall(r"['\"](/assist/[a-z\-]+)['\"]", create.body))):
-        print("endpoint", path)
+    for m in re.finditer("积分", create.body):
+        s = max(0, m.start() - 100); e = min(len(create.body), m.start() + 60)
+        print("CREATE_POINTS", re.sub(r"\s+", " ", create.body[s:e])[:180])
+
+    for path in ("/assist/query-lowest-point", "/assist/check-before-assist-create"):
+        for payload in ({"doi": SAMPLE_DOI, "type": "1"}, {"Assist[doi]": SAMPLE_DOI, "Assist[type]": "1"}):
+            r = session.request("https://www.ablesci.com" + path, method="POST", data=payload)
+            print("POST", path, list(payload)[0], r.status, re.sub(r"\s+", " ", r.body)[:300])
+        r = session.request("https://www.ablesci.com" + path + "?doi=" + SAMPLE_DOI + "&type=1")
+        print("GET", path, r.status, re.sub(r"\s+", " ", r.body)[:300])
+
+    for kw in ("query-lowest-point", "check-before-assist-create"):
+        i = create.body.find(kw)
+        if i >= 0:
+            print("JS", kw, re.sub(r"\s+", " ", create.body[max(0, i-400):i+600])[:900])
     return 0
 
 
