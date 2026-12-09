@@ -148,7 +148,7 @@ def biorxiv_pdf(doi):
     return urls
 
 
-def oa_candidates(doi, journal):
+def oa_candidates(doi, journal, published_doi=None):
     urls = []
     urls.extend(citation_pdf_url(doi))
 
@@ -178,6 +178,11 @@ def oa_candidates(doi, journal):
             urls.append(f"https://www.researchsquare.com/article/rs-{m.group(1)}/v1.pdf")
     if "biorxiv" in j:
         urls.extend(biorxiv_pdf(doi))
+    if published_doi:
+        urls.extend(citation_pdf_url(published_doi))
+        suffix2 = published_doi.split("/", 1)[1] if "/" in published_doi else published_doi
+        if "s41586" in suffix2 or "s41467" in suffix2 or "s41598" in suffix2:
+            urls.append(f"https://www.nature.com/articles/{suffix2}.pdf")
 
     seen, out = set(), []
     for u in urls:
@@ -187,30 +192,65 @@ def oa_candidates(doi, journal):
     return out
 
 
-def try_oa(doi, journal, dest):
-    """Try every lawful OA route. Returns (source, note) or (None, note)."""
-    # PMC Open Access package first: it is the most reliable on a clean runner.
+def epmc_xml(pmcid, dest):
+    """Save the Europe PMC JATS full text; converted to Markdown later."""
+    try:
+        code, data, _ = _get_bytes(
+            f"https://www.ebi.ac.uk/europepmc/webservices/rest/{pmcid}/fullTextXML",
+            timeout=120,
+        )
+    except Exception:
+        return None
+    if b"<article" not in data[:2000]:
+        return None
+    dest.write_bytes(data)
+    return str(dest)
+
+
+def try_oa(doi, journal, dest, xml_dir=None, published_doi=None):
+    """Try every lawful OA route.
+
+    Returns (source_url, status, attempts) where status is oa/xml_only/none.
+    """
+    attempts = []
+
+    # PMC Open Access package first: most reliable on a clean runner.
     pmcid = epmc_pmcid(doi)
     if pmcid:
         src = pmc_oa_pdf(pmcid, dest)
         if src and _is_pdf(dest):
-            return f"pmc:{pmcid}", src
+            attempts.append({"url": src, "ok": True})
+            return src, "oa", attempts
+        attempts.append({"url": f"pmc-package:{pmcid}", "ok": False})
         dest.unlink(missing_ok=True)
         for url in (
             f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/pdf/",
             f"https://europepmc.org/articles/{pmcid}?pdf=render",
         ):
-            _get(url, dest)
-            if _is_pdf(dest):
-                return f"pmc:{pmcid}", url
+            code, _ = _get(url, dest)
+            ok = _is_pdf(dest)
+            attempts.append({"url": url, "status": code, "ok": ok})
+            if ok:
+                return url, "oa", attempts
             dest.unlink(missing_ok=True)
 
-    for url in oa_candidates(doi, journal):
-        _get(url, dest, referer="https://doi.org/" + doi)
-        if _is_pdf(dest):
-            return "oa", url
+    for url in oa_candidates(doi, journal, published_doi=published_doi):
+        code, _ = _get(url, dest, referer="https://doi.org/" + doi)
+        ok = _is_pdf(dest)
+        attempts.append({"url": url, "status": code, "bytes": dest.stat().st_size if ok else 0, "ok": ok})
+        if ok:
+            return url, "oa", attempts
         dest.unlink(missing_ok=True)
-    return None, "no_oa_copy"
+
+    # Last resort: keep the JATS full text so it can still become Markdown.
+    if pmcid and xml_dir is not None:
+        xml_path = xml_dir / (dest.stem + ".xml")
+        saved = epmc_xml(pmcid, xml_path)
+        if saved:
+            attempts.append({"url": f"europepmc-xml:{pmcid}", "ok": True})
+            return saved, "xml_only", attempts
+
+    return None, "none", attempts
 
 
 def slug(p):
@@ -235,6 +275,7 @@ def main():
         papers = [p for p in papers if p["n"] in keep]
     out = Path(args.out)
     (out / "pdfs").mkdir(parents=True, exist_ok=True)
+    (out / "xml").mkdir(parents=True, exist_ok=True)
     accounts = ac.load_accounts(args)
     if not accounts:
         print("no account configured")
@@ -261,10 +302,17 @@ def main():
             manifest.append(entry)
             print(p["n"], "cached")
             continue
-        source, note = try_oa(p["doi"], p["journal"], dest)
-        if source:
+        source, kind, attempts = try_oa(
+            p["doi"], p["journal"], dest,
+            xml_dir=out / "xml", published_doi=p.get("published_doi"),
+        )
+        entry["attempts"] = attempts
+        if kind == "oa":
             entry.update(status="oa", source=source, bytes=dest.stat().st_size)
             print(p["n"], "OA", dest.stat().st_size, source[:110])
+        elif kind == "xml_only":
+            entry.update(status="xml_only", source=source)
+            print(p["n"], "XML only ->", source)
         else:
             q = session.request(
                 BASE + "/assist/query-lowest-point?doi=" + urllib.parse.quote(p["doi"], safe="")
@@ -273,7 +321,7 @@ def main():
                 point = json.loads(q.body).get("point")
             except Exception:
                 point = None
-            entry.update(status="needs_request", min_point=point, note=note)
+            entry.update(status="needs_request", min_point=point)
             print(p["n"], "needs_request min_point", point)
             check = session.request(
                 BASE + "/assist/check-before-assist-create?"
