@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """Fetch included papers: lawful OA first, then report 科研通 request cost.
 
-Phase 1 tries open-access / publisher PDFs from the runner's clean network.
+Phase 1 tries open-access / publisher PDFs from the runner's clean network:
+  * doi.org landing page -> <meta name="citation_pdf_url">
+  * Unpaywall / OpenAlex locations
+  * Europe PMC -> PMC Open Access package (tgz) -> PDF
+  * publisher-specific patterns (Frontiers, Nature, MDPI, bioRxiv, Springer)
 Phase 2 asks 科研通 for the minimum bounty of each remaining DOI.
 It never posts a 求助 unless --create is given, and never prints secrets.
 """
 
 import argparse
+import io
 import json
 import re
 import ssl
 import sys
+import tarfile
 import time
 import urllib.parse
 import urllib.request
@@ -31,17 +37,23 @@ def _ctx():
         return ssl.create_default_context()
 
 
-def _get(url, dest=None, timeout=60):
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
+def _get_bytes(url, timeout=90, referer=None):
+    headers = {"User-Agent": UA, "Accept": "application/pdf,*/*;q=0.8"}
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout, context=_ctx()) as r:
+        return r.status, r.read(), r.geturl()
+
+
+def _get(url, dest=None, timeout=90, referer=None):
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_ctx()) as r:
-            data = r.read()
-            if dest is None:
-                return r.status, data
-            dest.write_bytes(data)
-            return r.status, data
+        code, data, final = _get_bytes(url, timeout=timeout, referer=referer)
     except Exception as exc:
         return 0, str(exc).encode()
+    if dest is not None:
+        dest.write_bytes(data)
+    return code, data
 
 
 def _json(url):
@@ -53,11 +65,93 @@ def _json(url):
 
 
 def _is_pdf(path):
-    return path.exists() and path.stat().st_size > 20000 and path.read_bytes()[:5] == b"%PDF-"
+    try:
+        return path.exists() and path.stat().st_size > 20000 and path.read_bytes()[:5] == b"%PDF-"
+    except Exception:
+        return False
+
+
+# ------------------------------------------------------------------ OA 路线
+
+
+def citation_pdf_url(doi):
+    """Follow doi.org and read the publisher's citation_pdf_url meta tag."""
+    try:
+        code, data, final = _get_bytes("https://doi.org/" + doi, timeout=60)
+    except Exception:
+        return []
+    html_text = data.decode("utf-8", "replace")
+    urls = []
+    for pattern in (
+        r'<meta[^>]+name=["\']citation_pdf_url["\'][^>]+content=["\']([^"\']+)',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']citation_pdf_url["\']',
+    ):
+        for m in re.finditer(pattern, html_text, re.I):
+            urls.append(urllib.parse.urljoin(final, m.group(1)))
+    # MDPI / Frontiers sometimes only expose a download link in the page body.
+    for m in re.finditer(r'href=["\']([^"\']+\.pdf(?:\?[^"\']*)?)["\']', html_text, re.I):
+        urls.append(urllib.parse.urljoin(final, m.group(1)))
+    return urls
+
+
+def epmc_pmcid(doi):
+    q = urllib.parse.quote(f'DOI:"{doi}"')
+    payload = _json(
+        "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+        f"?query={q}&format=json&resultType=core"
+    )
+    for rec in ((payload or {}).get("resultList") or {}).get("result", []):
+        if rec.get("pmcid"):
+            return rec["pmcid"]
+    return None
+
+
+def pmc_oa_pdf(pmcid, dest):
+    """Download the PMC Open Access package and extract the first PDF."""
+    try:
+        code, data, _ = _get_bytes(
+            f"https://www.ncbi.nlm.nih.gov/pmc/utils/oa/oa.fcgi?id={pmcid}", timeout=60
+        )
+    except Exception:
+        return None
+    xml_text = data.decode("utf-8", "replace")
+    match = re.search(r'<link[^>]+format="tgz"[^>]+href="([^"]+)"', xml_text)
+    if not match:
+        return None
+    href = match.group(1).replace("ftp://", "https://")
+    try:
+        code, blob, _ = _get_bytes(href, timeout=180)
+    except Exception:
+        return None
+    try:
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+            for member in tar.getmembers():
+                if member.name.lower().endswith(".pdf"):
+                    handle = tar.extractfile(member)
+                    if handle:
+                        dest.write_bytes(handle.read())
+                        return href
+    except Exception:
+        return None
+    return None
+
+
+def biorxiv_pdf(doi):
+    payload = _json(f"https://api.biorxiv.org/details/biorxiv/{doi}")
+    urls = []
+    for rec in ((payload or {}).get("collection") or []):
+        version = rec.get("version") or "1"
+        urls.append(f"https://www.biorxiv.org/content/{doi}v{version}.full.pdf")
+        published = rec.get("published")
+        if published and published != "NA":
+            urls.extend(citation_pdf_url(published))
+    return urls
 
 
 def oa_candidates(doi, journal):
     urls = []
+    urls.extend(citation_pdf_url(doi))
+
     work = _json("https://api.openalex.org/works/https://doi.org/" + doi)
     if work:
         for loc in work.get("locations") or []:
@@ -69,11 +163,12 @@ def oa_candidates(doi, journal):
             for key in ("url_for_pdf", "url"):
                 if loc.get(key):
                     urls.append(loc[key])
+
     suffix = doi.split("/", 1)[1] if "/" in doi else doi
     j = journal.lower()
     if "frontiers" in j:
         urls.append(f"https://www.frontiersin.org/articles/{doi}/pdf")
-    if "nature communications" in j:
+    if "nature" in j or "communications" in j:
         urls.append(f"https://www.nature.com/articles/{suffix}.pdf")
     if any(k in j for k in ("springer", "discover oncology", "cell biology and toxicology")):
         urls.append(f"https://link.springer.com/content/pdf/{doi}.pdf")
@@ -82,13 +177,40 @@ def oa_candidates(doi, journal):
         if m:
             urls.append(f"https://www.researchsquare.com/article/rs-{m.group(1)}/v1.pdf")
     if "biorxiv" in j:
-        urls.append(f"https://www.biorxiv.org/content/{doi}v1.full.pdf")
+        urls.extend(biorxiv_pdf(doi))
+
     seen, out = set(), []
     for u in urls:
         if u and u not in seen:
             seen.add(u)
             out.append(u)
     return out
+
+
+def try_oa(doi, journal, dest):
+    """Try every lawful OA route. Returns (source, note) or (None, note)."""
+    # PMC Open Access package first: it is the most reliable on a clean runner.
+    pmcid = epmc_pmcid(doi)
+    if pmcid:
+        src = pmc_oa_pdf(pmcid, dest)
+        if src and _is_pdf(dest):
+            return f"pmc:{pmcid}", src
+        dest.unlink(missing_ok=True)
+        for url in (
+            f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/pdf/",
+            f"https://europepmc.org/articles/{pmcid}?pdf=render",
+        ):
+            _get(url, dest)
+            if _is_pdf(dest):
+                return f"pmc:{pmcid}", url
+            dest.unlink(missing_ok=True)
+
+    for url in oa_candidates(doi, journal):
+        _get(url, dest, referer="https://doi.org/" + doi)
+        if _is_pdf(dest):
+            return "oa", url
+        dest.unlink(missing_ok=True)
+    return None, "no_oa_copy"
 
 
 def slug(p):
@@ -104,9 +226,13 @@ def main():
     ap.add_argument("--env", default=None)
     ap.add_argument("--create", action="store_true", help="actually post 求助 (spends points)")
     ap.add_argument("--max-points", type=int, default=0, help="refuse requests above this bounty")
+    ap.add_argument("--only", default=None, help="comma separated paper numbers")
     args = ap.parse_args()
 
     papers = json.loads(Path(args.papers).read_text(encoding="utf-8"))
+    if args.only:
+        keep = {int(x) for x in args.only.split(",") if x.strip()}
+        papers = [p for p in papers if p["n"] in keep]
     out = Path(args.out)
     (out / "pdfs").mkdir(parents=True, exist_ok=True)
     accounts = ac.load_accounts(args)
@@ -135,13 +261,10 @@ def main():
             manifest.append(entry)
             print(p["n"], "cached")
             continue
-        for url in oa_candidates(p["doi"], p["journal"]):
-            code, _ = _get(url, dest)
-            if _is_pdf(dest):
-                entry.update(status="oa", source=url, bytes=dest.stat().st_size)
-                print(p["n"], "OA", dest.stat().st_size, url[:90])
-                break
-            dest.unlink(missing_ok=True)
+        source, note = try_oa(p["doi"], p["journal"], dest)
+        if source:
+            entry.update(status="oa", source=source, bytes=dest.stat().st_size)
+            print(p["n"], "OA", dest.stat().st_size, source[:110])
         else:
             q = session.request(
                 BASE + "/assist/query-lowest-point?doi=" + urllib.parse.quote(p["doi"], safe="")
@@ -150,9 +273,8 @@ def main():
                 point = json.loads(q.body).get("point")
             except Exception:
                 point = None
-            entry.update(status="needs_request", min_point=point)
+            entry.update(status="needs_request", min_point=point, note=note)
             print(p["n"], "needs_request min_point", point)
-            # duplicate check only; does not create anything
             check = session.request(
                 BASE + "/assist/check-before-assist-create?"
                 + urllib.parse.urlencode({"doi": p["doi"], "title": p["title"]})
