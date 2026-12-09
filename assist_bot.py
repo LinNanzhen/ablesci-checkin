@@ -321,6 +321,7 @@ def cmd_download(session, home_body, papers, out: Path):
                                    extra_headers={"Referer": BASE + f"/assist/detail?id={rid}"})
             raw = page.body.encode("utf-8", "replace")
             if raw[:5] != b"%PDF-":
+                (out / f"download_{fid}.html").write_text(page.body, encoding="utf-8")
                 title = re.search(r"<title>(.*?)</title>", page.body, re.S)
                 print("   download_resp", page.status, (page.headers or {}).get("content-type"),
                       len(raw), re.sub(r"\s+", " ", (title.group(1) if title else page.body[:200]))[:120])
