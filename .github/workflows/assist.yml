@@ -1,7 +1,7 @@
 name: 科研通求助
 
 # 轻量工作流：只跑科研通相关动作，不重复抓 OA。
-# probe 不花积分；create 必须把 yes 勾上才会真正发求助。
+# probe 不花积分；create 必须把 confirm 勾上才会真正发求助。
 
 on:
   workflow_dispatch:
@@ -39,6 +39,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Reviewed snapshot of feat/paper-fetch. main contains the schedule, not the helper.
+          ref: 39300d17e65971942552af8c50d85b30913a2671
+          persist-credentials: false
+          sparse-checkout: |
+            /ablesci_checkin.py
+            /assist_bot.py
+            /papers.json
+          sparse-checkout-cone-mode: false
 
       - uses: actions/setup-python@v5
         with:
@@ -48,21 +57,68 @@ jobs:
         run: python3 -m pip install --quiet certifi
 
       - name: 运行
+        shell: bash
         env:
           ABLESCI_ACCOUNTS_JSON: ${{ secrets.ABLESCI_ACCOUNTS_JSON }}
           ABLESCI_ACCOUNTS: ${{ secrets.ABLESCI_ACCOUNTS }}
           ABLESCI_COOKIE: ${{ secrets.ABLESCI_COOKIE }}
+          ASSIST_COMMAND: ${{ inputs.command }}
+          ASSIST_POINTS: ${{ inputs.points }}
+          ASSIST_ONLY: ${{ inputs.only }}
+          ASSIST_CONFIRM: ${{ inputs.confirm }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then CMD="download"; else CMD="${{ inputs.command }}"; fi
-          ARGS="--out out --points ${{ inputs.points }}"
-          if [ -n "${{ inputs.only }}" ]; then ARGS="$ARGS --only ${{ inputs.only }}"; fi
-          if [ "$CMD" = "create" ] && [ "${{ inputs.confirm }}" = "true" ]; then ARGS="$ARGS --yes"; fi
-          python3 assist_bot.py "$CMD" $ARGS
+          if [[ "$GITHUB_EVENT_NAME" == 'schedule' ]]; then
+            command=download
+          else
+            command="${ASSIST_COMMAND:-probe}"
+          fi
 
-      - name: 上传产物
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: assist
-          path: out
-          if-no-files-found: warn
+          work="$(mktemp -d "$RUNNER_TEMP/assist-XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          args=("$command" --out "$work")
+          if [[ "$GITHUB_EVENT_NAME" != 'schedule' && -n "$ASSIST_ONLY" ]]; then
+            if [[ ! "$ASSIST_ONLY" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+              echo '::error::only 必须是逗号分隔的数字'
+              exit 1
+            fi
+            args+=(--only "$ASSIST_ONLY")
+          fi
+
+          case "$command" in
+            download|probe) ;;
+            create)
+              if [[ "$ASSIST_CONFIRM" != 'true' ]]; then
+                echo '::error::未确认发求助和扣积分'
+                exit 1
+              fi
+              points="${ASSIST_POINTS:-10}"
+              if [[ ! "$points" =~ ^[0-9]+$ ]]; then
+                echo '::error::points 必须是整数'
+                exit 1
+              fi
+              args+=(--points "$points" --yes)
+              ;;
+            *) echo '::error::未知的科研通动作'; exit 1 ;;
+          esac
+
+          # This is a public repository: no account pages, identifiers or PDFs in logs or artifacts.
+          if ! python3 assist_bot.py "${args[@]}" >"$work/run.log" 2>&1; then
+            echo '::error::科研通任务失败；网站响应不会写入公开日志'
+            exit 1
+          fi
+          if [[ "$command" == 'download' ]]; then
+            python3 - "$work/download_results.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import sys
+          from collections import Counter
+          from pathlib import Path
+
+          rows = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          counts = Counter(row["status"] for row in rows)
+          print("### 科研通应助轮询")
+          print(f"可领取 {counts['downloaded']} · 等待 {counts['waiting']} · 下载受阻 {counts['blocked']}")
+          print("原文不上传到 GitHub；请在科研通领取。")
+          PY
+          else
+            echo "科研通任务已运行；响应内容未公开。" >> "$GITHUB_STEP_SUMMARY"
+          fi
